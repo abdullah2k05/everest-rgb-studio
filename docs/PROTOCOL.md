@@ -117,8 +117,43 @@ effect, because the firmware has forgotten it too.
 | `0x08` | Yeti |
 | `0x09` | Off |
 
-Direction values: `0x00` L→R, `0x02` T→B, `0x04` R→L, `0x06` B→T,
-`0x0A` clockwise, `0x09` counter-clockwise.
+Direction values (per effect — the firmware only honours a subset per effect):
+
+| Effect | Accepted directions |
+|---|---|
+| Wave (`0x02`) | `0x00` L→R, `0x02` T→B, `0x04` R→L, `0x06` B→T |
+| Tornado (`0x03`) | `0x0A` clockwise, `0x09` counter-clockwise **only** |
+| All other effects | direction byte is ignored |
+
+Tornado additionally rejects `color_mode=0x10` (Dual); it accepts only
+`0x00` (Single) and `0x02` (Rainbow). Sending Dual + a linear direction is
+illegal and the firmware will not display the effect correctly — see
+[BaseCamp-Linux PR #1 "Everest60 fixes"](https://github.com/ramisotti13-eng/BaseCamp-Linux/pull/1).
+This project coerces every packet to a legal combination before writing
+(`protocol.build_mode_details`), so **direct activation is reliable**.
+
+### Fn+←/→ effect cycle is firmware-owned (known limitation)
+
+The Fn+←/→ shortcut is handled entirely by the keyboard's microcontroller.
+The host protocol is write-only and has **no command that can change which
+effects the cycle visits, or move the cycle's position**:
+
+- All seven commands (`0x03 0x16 0x17 0x1A 0x34 0x35 0x36`) name **one**
+  effect and set its parameters; none carries a list, index, or membership
+  mask.
+- There is no query command, and this project never reads an input report —
+  Fn keypresses are invisible to the host, so it cannot observe or track the
+  cycle.
+
+A host `0x16` write sets the *currently displayed* effect but does **not**
+move the firmware's internal cycle pointer. So after activating Tornado from
+the host, Fn+←/→ still advances from wherever the firmware's own pointer was,
+and "returning" lands on that firmware position rather than Tornado. This is
+a firmware limitation and cannot be fixed from host software.
+
+**Workaround:** activate Tornado from the host (the GUI effect list, or
+`everest-rgb effect tornado --direction cw --color-mode single`). Direct
+activation is reliable and overrides whatever the cycle last selected.
 
 ## Per-key RGB (custom mode)
 

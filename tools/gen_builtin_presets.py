@@ -549,14 +549,14 @@ def showcase_presets() -> list[Preset]:
     presets.append(
         _firmware(
             "Vortex",
-            "Firmware tornado spinning cyan into magenta",
+            "Firmware tornado spinning cyan",
             "tornado",
             brightness=100,
             speed=70,
-            direction="left_to_right",
+            direction="cw",
             color1=(0, 240, 255),
             color2=(255, 0, 170),
-            color_mode=COLOR_DUAL,
+            color_mode=COLOR_SINGLE,
             key_colors=_rgb(_radial([(255, 120, 240), (0, 240, 255), (40, 0, 80)])),
             side_colors=_ring([(0, 240, 255), (255, 0, 170), (0, 240, 255)]),
         )

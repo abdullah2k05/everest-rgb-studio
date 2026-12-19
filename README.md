@@ -195,9 +195,25 @@ Frostbite Sakura Arcade`.
 | Wrong keys light up | Run `everest-rgb test` first; report your model (ANSI/ISO) |
 | GUI starts but stays disconnected | Check `~/.local/share/everest-rgb-studio/logs/everest-rgb.log` |
 | Animation stutters | Lower frame rate in Settings (default 25 FPS) |
+| Tornado/Vortex won't return via Fn+←/→ | Firmware-owned cycle (see below) — re-select from the GUI/CLI |
 
 Debug logging (`--debug` or Settings → Debug logging) records full TX/RX
 packet traces to the log file.
+
+### Known limitation: the Fn+←/→ effect cycle is firmware-owned
+
+The Fn+←/→ shortcut is handled entirely by the keyboard's microcontroller.
+The host protocol is write-only and has **no command to change which effects
+the cycle visits, or to move the cycle's position** — every command names one
+effect and sets its parameters, and there is no query command. A host write
+sets the *currently displayed* effect but does not move the firmware's
+internal cycle pointer, so after selecting Tornado from software, Fn+←/→
+still advances from wherever the firmware's own pointer was.
+
+**Workaround:** select Tornado from the GUI effect list, or run
+`everest-rgb effect tornado --direction cw --color-mode single`. Direct
+activation is reliable and overrides whatever the cycle last selected. See
+[docs/PROTOCOL.md](docs/PROTOCOL.md) for details.
 
 ## Development
 

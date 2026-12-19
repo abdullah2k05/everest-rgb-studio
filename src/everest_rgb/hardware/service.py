@@ -332,7 +332,7 @@ class HardwareService:
                 color1=state.color1,
                 color2=state.color2,
                 color_mode=state.color_mode,
-                direction=_direction_value(state.direction),
+                direction=_direction_value(state.effect, state.direction),
             )
             return
 
@@ -379,10 +379,11 @@ class HardwareService:
             self.controller.connect()
 
 
-def _direction_value(name: str) -> int:
+def _direction_value(effect_name: str, direction_name: str) -> int:
     from . import protocol
 
-    return protocol.DIRECTIONS.get(name, 0)
+    effect = protocol.EFFECTS_BY_NAME.get(effect_name, protocol.EFFECT_STATIC)
+    return protocol.direction_value(effect, direction_name)
 
 
 def _render_frame(state: LightingState):

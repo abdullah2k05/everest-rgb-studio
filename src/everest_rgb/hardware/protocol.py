@@ -60,7 +60,8 @@ COLOR_SINGLE = 0x00
 COLOR_RAINBOW = 0x02
 COLOR_DUAL = 0x10
 
-# Direction values for Wave / Tornado
+# Direction values. Not every effect accepts every byte - see the per-effect
+# legality tables below.
 DIRECTIONS = {
     "left_to_right": 0x00,
     "top_to_bottom": 0x02,
@@ -68,6 +69,39 @@ DIRECTIONS = {
     "bottom_to_top": 0x06,
     "cw": 0x0A,
     "ccw": 0x09,
+}
+
+DIRECTION_NAMES: dict[int, str] = {byte: name for name, byte in DIRECTIONS.items()}
+
+COLOR_MODE_NAMES: dict[int, str] = {
+    COLOR_SINGLE: "single",
+    COLOR_DUAL: "dual",
+    COLOR_RAINBOW: "rainbow",
+}
+
+# Per-effect legality tables. The firmware only honours a subset of the
+# direction / colour-mode bytes for Wave and Tornado; a missing key means the
+# effect ignores the byte entirely. Confirmed by BaseCamp-Linux PR #1
+# "Everest60 fixes" (ramisotti13-eng/BaseCamp-Linux): tornado accepts only
+# the spin directions 0x0A/0x09 and never Dual colour, so Dual + 0x00 is an
+# illegal combination the firmware will not display correctly. Note this only
+# governs *direct activation*; the on-device Fn+arrow effect cycle is
+# firmware-owned and cannot be altered from the host (see docs/PROTOCOL.md).
+LINEAR_DIRECTIONS = (0x00, 0x02, 0x04, 0x06)
+SPIN_DIRECTIONS = (0x0A, 0x09)
+
+EFFECT_DIRECTIONS: dict[int, tuple[int, ...]] = {
+    EFFECT_WAVE: LINEAR_DIRECTIONS,
+    EFFECT_TORNADO: SPIN_DIRECTIONS,
+}
+
+EFFECT_COLOR_MODES: dict[int, tuple[int, ...]] = {
+    EFFECT_TORNADO: (COLOR_SINGLE, COLOR_RAINBOW),
+}
+
+DEFAULT_DIRECTIONS: dict[int, int] = {
+    EFFECT_WAVE: 0x00,
+    EFFECT_TORNADO: 0x0A,
 }
 
 # Custom map streaming control
@@ -89,6 +123,76 @@ def quantize_step(pct: int | float) -> int:
     """Quantize a 0-100 percentage to the hardware's 25 step scale."""
     value = int(round(max(0, min(100, pct)) / 25) * 25)
     return max(0, min(100, value))
+
+
+def default_direction(effect: int) -> int:
+    """Direction byte the firmware falls back to when none is specified."""
+    return DEFAULT_DIRECTIONS.get(effect, 0x00)
+
+
+def legal_directions(effect: int) -> tuple[int, ...]:
+    """Direction bytes accepted by ``effect`` (all six when unconstrained)."""
+    return EFFECT_DIRECTIONS.get(effect, tuple(DIRECTIONS.values()))
+
+
+def legal_direction_names(effect: int) -> tuple[str, ...]:
+    """Direction names whose byte is legal for ``effect``."""
+    allowed = legal_directions(effect)
+    return tuple(name for name, byte in DIRECTIONS.items() if byte in allowed)
+
+
+def legal_color_modes(effect: int) -> tuple[int, ...]:
+    """Colour modes accepted by ``effect`` (all three when unconstrained)."""
+    return EFFECT_COLOR_MODES.get(effect, (COLOR_SINGLE, COLOR_DUAL, COLOR_RAINBOW))
+
+
+# Name-aware aliases: keep the user's intent when a name that is illegal for
+# the effect has to be remapped. Tornado spins, so the linear names alias the
+# matching spin; wave is linear, so the spin names alias the matching axis.
+_TORNADO_SPIN_ALIASES = {
+    "left_to_right": 0x0A,
+    "top_to_bottom": 0x0A,
+    "right_to_left": 0x09,
+    "bottom_to_top": 0x09,
+}
+_WAVE_LINEAR_ALIASES = {"cw": 0x00, "ccw": 0x04}
+
+
+def direction_value(effect: int, name_or_byte: str | int | None) -> int:
+    """Resolve a direction name or byte to a legal byte for ``effect``.
+
+    Coerces instead of raising: a stale value from a saved preset or an
+    older build must never brick Apply. Names keep their intent - tornado's
+    ``left_to_right`` becomes clockwise rather than a blind default.
+    """
+    byte: int | None
+    if name_or_byte is None:
+        byte = None
+    elif isinstance(name_or_byte, str):
+        name = name_or_byte.lower()
+        if effect == EFFECT_TORNADO and name in _TORNADO_SPIN_ALIASES:
+            byte = _TORNADO_SPIN_ALIASES[name]
+        elif effect == EFFECT_WAVE and name in _WAVE_LINEAR_ALIASES:
+            byte = _WAVE_LINEAR_ALIASES[name]
+        else:
+            byte = DIRECTIONS.get(name)
+    elif isinstance(name_or_byte, int) and not isinstance(name_or_byte, bool):
+        byte = name_or_byte if 0 <= name_or_byte <= 0xFF else None
+    else:
+        byte = None
+    if byte is None:
+        return default_direction(effect)
+    if byte not in legal_directions(effect):
+        return default_direction(effect)
+    return byte
+
+
+def color_mode_value(effect: int, color_mode: int) -> int:
+    """Coerce a colour mode to one the effect accepts."""
+    allowed = EFFECT_COLOR_MODES.get(effect)
+    if allowed is None or color_mode in allowed:
+        return color_mode
+    return COLOR_SINGLE if COLOR_SINGLE in allowed else allowed[0]
 
 
 def _check_rgb(r: int, g: int, b: int) -> tuple[int, int, int]:
@@ -161,17 +265,22 @@ def build_mode_details(
     speed: int = 50,
     brightness: int = 100,
     color_mode: int = COLOR_SINGLE,
-    direction: int = 0,
+    direction: int | str | None = None,
     color1: tuple[int, int, int] = (255, 255, 255),
     color2: tuple[int, int, int] = (0, 0, 0),
 ) -> bytes:
-    """0x17 - colors / speed / brightness / direction for an active effect."""
+    """0x17 - colors / speed / brightness / direction for an active effect.
+
+    ``direction`` and ``color_mode`` are coerced per effect (see the
+    legality tables above) so a stale preset can never send an illegal
+    combination the firmware would silently drop.
+    """
     if effect not in EFFECT_NAMES:
         raise ProtocolError(f"unknown effect code {effect:#04x}")
     if color_mode not in (COLOR_SINGLE, COLOR_RAINBOW, COLOR_DUAL):
         raise ProtocolError(f"unknown color mode {color_mode:#04x}")
-    if not 0 <= direction <= 0xFF:
-        raise ProtocolError(f"direction out of range: {direction}")
+    color_mode = color_mode_value(effect, color_mode)
+    direction = direction_value(effect, direction)
 
     r1, g1, b1 = _check_rgb(*color1)
     r2, g2, b2 = _check_rgb(*color2)

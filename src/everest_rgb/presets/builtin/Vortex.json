@@ -5,8 +5,8 @@
   "effect": "tornado",
   "color1": "#00F0FF",
   "color2": "#FF00AA",
-  "color_mode": 16,
-  "direction": "left_to_right",
+  "color_mode": 0,
+  "direction": "cw",
   "keys": {
     "0": "#280050",
     "1": "#1D3F7E",
@@ -122,7 +122,7 @@
   "selected_color": "#FFFFFF",
   "schema": 1,
   "name": "Vortex",
-  "description": "Firmware tornado spinning cyan into magenta",
+  "description": "Firmware tornado spinning cyan",
   "created": 1791484090.3908896,
   "modified": 1791484090.3908896
 }

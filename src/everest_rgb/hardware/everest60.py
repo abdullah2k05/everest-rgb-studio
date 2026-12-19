@@ -232,7 +232,11 @@ class Everest60:
         """
         effect = _resolve_effect(effect)
         if color_mode is None:
-            color_mode = protocol.COLOR_SINGLE if effect == protocol.EFFECT_STATIC else protocol.COLOR_DUAL
+            # Tornado rejects Dual (BaseCamp PR #1); Static defaults to Single.
+            if effect in (protocol.EFFECT_STATIC, protocol.EFFECT_TORNADO):
+                color_mode = protocol.COLOR_SINGLE
+            else:
+                color_mode = protocol.COLOR_DUAL
 
         with self._lock:
             self._set_mode(effect)

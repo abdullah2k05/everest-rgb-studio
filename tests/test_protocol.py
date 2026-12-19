@@ -169,3 +169,113 @@ def test_mode_details_quantizes_speed_brightness():
     packet = protocol.build_mode_details(protocol.EFFECT_STATIC, speed=37, brightness=63)
     assert packet[7] == 25
     assert packet[8] == 75
+
+
+def test_tornado_rejects_dual_and_linear_direction():
+    """Regression: pre-fix Vortex (DUAL + 0x00) must coerce to SINGLE + CW.
+
+    Confirmed by BaseCamp-Linux PR #1: tornado rejects Dual colour and linear
+    directions, so that combination is illegal and the firmware will not
+    display the effect correctly. (This covers direct activation only; the
+    on-device Fn+arrow cycle is firmware-owned and unaffected by host packets.)
+    """
+    packet = protocol.build_mode_details(
+        protocol.EFFECT_TORNADO,
+        color_mode=protocol.COLOR_DUAL,
+        direction=0x00,
+    )
+    assert packet[9] == protocol.COLOR_SINGLE
+    assert packet[10] == 0x0A  # clockwise
+
+
+def test_tornado_accepts_spin_directions_and_single():
+    packet = protocol.build_mode_details(
+        protocol.EFFECT_TORNADO,
+        color_mode=protocol.COLOR_SINGLE,
+        direction=0x09,
+    )
+    assert packet[9] == protocol.COLOR_SINGLE
+    assert packet[10] == 0x09
+
+
+def test_direction_value_name_mappings():
+    # tornado: linear names alias the matching spin, unknown -> CW default
+    assert protocol.direction_value(protocol.EFFECT_TORNADO, "left_to_right") == 0x0A
+    assert protocol.direction_value(protocol.EFFECT_TORNADO, "top_to_bottom") == 0x0A
+    assert protocol.direction_value(protocol.EFFECT_TORNADO, "right_to_left") == 0x09
+    assert protocol.direction_value(protocol.EFFECT_TORNADO, "bottom_to_top") == 0x09
+    assert protocol.direction_value(protocol.EFFECT_TORNADO, "cw") == 0x0A
+    assert protocol.direction_value(protocol.EFFECT_TORNADO, "ccw") == 0x09
+    assert protocol.direction_value(protocol.EFFECT_TORNADO, "nope") == 0x0A
+    # wave: spin names alias the matching linear direction, unknown -> L->R default
+    assert protocol.direction_value(protocol.EFFECT_WAVE, "cw") == 0x00
+    assert protocol.direction_value(protocol.EFFECT_WAVE, "ccw") == 0x04
+    assert protocol.direction_value(protocol.EFFECT_WAVE, "left_to_right") == 0x00
+    assert protocol.direction_value(protocol.EFFECT_WAVE, "nope") == 0x00
+
+
+def test_tornado_direct_activation_bytes_are_stable():
+    """Lock the exact bytes `effect tornado --direction cw --color-mode single` sends.
+
+    Direct host activation is the *reliable* way to reach Tornado: the
+    on-device Fn+arrow effect cycle is firmware-owned and cannot be altered
+    from the host (see docs/PROTOCOL.md). This pins the canonical packet so
+    the direct-activation workaround cannot silently regress.
+    """
+    # 0x16 SetMode: effect tornado
+    set_mode = protocol.build_set_mode(protocol.EFFECT_TORNADO)
+    assert set_mode[5] == 0x01
+    assert set_mode[9] == protocol.EFFECT_TORNADO
+
+    # 0x17 ModeDetails: speed 50, brightness 100, Single, CW, white
+    details = protocol.build_mode_details(
+        protocol.EFFECT_TORNADO,
+        speed=50,
+        brightness=100,
+        color_mode=protocol.COLOR_SINGLE,
+        direction=0x0A,
+        color1=(255, 255, 255),
+    )
+    assert details[5] == protocol.EFFECT_TORNADO
+    assert details[7] == 50
+    assert details[8] == 100
+    assert details[9] == protocol.COLOR_SINGLE
+    assert details[10] == 0x0A
+    assert details[12:15] == bytes([255, 255, 255])
+    # Single mode must not carry a second colour
+    assert details[15:18] == bytes(3)
+
+    # 0x1A Commit: latch tornado
+    commit = protocol.build_commit(protocol.EFFECT_TORNADO)
+    assert commit[5] == protocol.EFFECT_TORNADO
+
+
+def test_unconstrained_effect_passes_direction_through():
+    """Breathing has no per-effect rules, so bytes pass through untouched."""
+    assert protocol.EFFECT_BREATHING not in protocol.EFFECT_DIRECTIONS
+    packet = protocol.build_mode_details(
+        protocol.EFFECT_BREATHING,
+        color_mode=protocol.COLOR_DUAL,
+        direction=0x04,
+    )
+    assert packet[9] == protocol.COLOR_DUAL
+    assert packet[10] == 0x04
+
+
+def test_vortex_preset_is_legal_after_normalization():
+    """The shipped Vortex preset must already satisfy the tornado rules."""
+    import json
+    from pathlib import Path
+
+    preset_path = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "everest_rgb"
+        / "presets"
+        / "builtin"
+        / "Vortex.json"
+    )
+    data = json.loads(preset_path.read_text(encoding="utf-8"))
+    effect = protocol.EFFECTS_BY_NAME[data["effect"]]
+    assert data["color_mode"] in protocol.legal_color_modes(effect)
+    assert protocol.direction_value(effect, data["direction"]) in protocol.legal_directions(effect)

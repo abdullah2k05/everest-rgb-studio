@@ -33,6 +33,23 @@ HARDWARE_EFFECTS = [
     ("off", "Off"),
 ]
 
+# Display order for the direction combo; filtered per effect against
+# protocol.legal_direction_names() so e.g. Tornado only offers CW/CCW.
+_DIRECTION_CHOICES = (
+    ("left_to_right", "Left → Right"),
+    ("right_to_left", "Right → Left"),
+    ("top_to_bottom", "Top → Bottom"),
+    ("bottom_to_top", "Bottom → Top"),
+    ("cw", "Clockwise"),
+    ("ccw", "Counter-clockwise"),
+)
+
+_COLOR_MODE_CHOICES = (
+    (protocol.COLOR_SINGLE, "Single"),
+    (protocol.COLOR_DUAL, "Dual"),
+    (protocol.COLOR_RAINBOW, "Rainbow"),
+)
+
 
 def _slider_row(title: str, *, maximum: int = 100) -> tuple[QWidget, QSlider, QLabel]:
     row = QWidget()
@@ -137,9 +154,6 @@ class LightingPanel(QWidget):
         self.secondary_btn.setFixedHeight(30)
         self.secondary_btn.clicked.connect(self._pick_secondary)
         self.color_mode_combo = QComboBox()
-        self.color_mode_combo.addItem("Single", protocol.COLOR_SINGLE)
-        self.color_mode_combo.addItem("Dual", protocol.COLOR_DUAL)
-        self.color_mode_combo.addItem("Rainbow", protocol.COLOR_RAINBOW)
         self.color_mode_combo.currentIndexChanged.connect(self._color_mode_changed)
         secondary_row.addWidget(sec_label)
         secondary_row.addWidget(self.secondary_btn, 1)
@@ -157,15 +171,6 @@ class LightingPanel(QWidget):
         dir_label.setFixedWidth(86)
         dir_label.setStyleSheet(f"color: {theme.FG_DIM};")
         self.direction_combo = QComboBox()
-        for key, text in (
-            ("left_to_right", "Left → Right"),
-            ("right_to_left", "Right → Left"),
-            ("top_to_bottom", "Top → Bottom"),
-            ("bottom_to_top", "Bottom → Top"),
-            ("cw", "Clockwise"),
-            ("ccw", "Counter-clockwise"),
-        ):
-            self.direction_combo.addItem(text, key)
         self.direction_combo.currentIndexChanged.connect(self._direction_changed)
         direction_row.addWidget(dir_label)
         direction_row.addWidget(self.direction_combo, 1)
@@ -230,6 +235,10 @@ class LightingPanel(QWidget):
             return
         self._guard = True
         try:
+            # Push effect-illegal direction/colour-mode values back through
+            # the controller first so the combos below are rebuilt from a
+            # legal state (and last_state.json stays in sync).
+            self._coerce_state_to_effect()
             state = self.controller.state
             index = self.source_combo.findData(state.mode)
             if index >= 0 and self.source_combo.currentIndex() != index:
@@ -245,18 +254,9 @@ class LightingPanel(QWidget):
 
             self.picker.set_color(state.color1)
             self._set_secondary_color(state.color2)
-            cm = self.color_mode_combo.findData(state.color_mode)
-            if cm >= 0:
-                self.color_mode_combo.blockSignals(True)
-                self.color_mode_combo.setCurrentIndex(cm)
-                self.color_mode_combo.blockSignals(False)
+            self._rebuild_effect_controls(state)
             self._set_slider(self.brightness, self.brightness_value, state.brightness)
             self._set_slider(self.speed, self.speed_value, state.speed)
-            d = self.direction_combo.findData(state.direction)
-            if d >= 0:
-                self.direction_combo.blockSignals(True)
-                self.direction_combo.setCurrentIndex(d)
-                self.direction_combo.blockSignals(False)
 
             self.brightness_value.setText(f"{state.brightness}%")
             self.speed_value.setText(f"{state.speed}%")
@@ -292,6 +292,77 @@ class LightingPanel(QWidget):
         if index >= 0:
             self.effect_combo.setCurrentIndex(index)
         self.effect_combo.blockSignals(False)
+
+    def _rebuild_effect_controls(self, state) -> None:
+        """Rebuild direction / colour-mode combos for the current effect.
+
+        Hardware effects only offer values the firmware accepts (Tornado:
+        CW/CCW + Single/Rainbow; Wave: the four linear directions). Other
+        modes keep the full sets.
+        """
+        effect = (
+            protocol.EFFECTS_BY_NAME.get(state.effect)
+            if state.mode == "hardware"
+            else None
+        )
+        dir_names = (
+            set(protocol.legal_direction_names(effect)) if effect is not None else None
+        )
+        modes = (
+            set(protocol.legal_color_modes(effect)) if effect is not None else None
+        )
+        self._rebuild_combo(
+            self.direction_combo,
+            [
+                (label, key)
+                for key, label in _DIRECTION_CHOICES
+                if dir_names is None or key in dir_names
+            ],
+            state.direction,
+        )
+        self._rebuild_combo(
+            self.color_mode_combo,
+            [
+                (label, value)
+                for value, label in _COLOR_MODE_CHOICES
+                if modes is None or value in modes
+            ],
+            state.color_mode,
+        )
+
+    @staticmethod
+    def _rebuild_combo(combo: QComboBox, items: list[tuple[str, object]], current) -> None:
+        combo.blockSignals(True)
+        combo.clear()
+        for label, data in items:
+            combo.addItem(label, data)
+        index = combo.findData(current)
+        combo.setCurrentIndex(index if index >= 0 else 0)
+        combo.blockSignals(False)
+
+    def _coerce_state_to_effect(self) -> None:
+        """Push effect-illegal direction / colour mode back through the controller.
+
+        Keeps last_state.json and the keyboard in sync when stored values
+        (e.g. the old Vortex "left_to_right" + Dual tornado) are not legal
+        for the current hardware effect.
+        """
+        state = self.controller.state
+        if state.mode != "hardware":
+            return
+        effect = protocol.EFFECTS_BY_NAME.get(state.effect)
+        if effect is None:
+            return
+        updates: dict = {}
+        direction = protocol.direction_value(effect, state.direction)
+        name = protocol.DIRECTION_NAMES.get(direction)
+        if name is not None and name != state.direction:
+            updates["direction"] = name
+        color_mode = protocol.color_mode_value(effect, state.color_mode)
+        if color_mode != state.color_mode:
+            updates["color_mode"] = color_mode
+        if updates:
+            self.controller.update(**updates)
 
     def _update_controls_for_mode(self, mode: str) -> None:
         hardware = mode == "hardware"

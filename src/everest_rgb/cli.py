@@ -73,7 +73,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--color2", type=_color, default=(0, 0, 0))
     p.add_argument("--speed", type=int, default=50)
     p.add_argument("--brightness", type=int, default=100)
-    p.add_argument("--direction", default="left_to_right", choices=sorted(protocol.DIRECTIONS))
+    p.add_argument(
+        "--direction",
+        default=None,
+        choices=sorted(protocol.DIRECTIONS),
+        help="direction name (default: per-effect, e.g. cw for tornado)",
+    )
     p.add_argument("--color-mode", default=None, choices=["single", "dual", "rainbow"])
     _add_common(p)
 
@@ -236,11 +241,19 @@ def cmd_off(args: argparse.Namespace) -> int:
 
 
 def cmd_effect(args: argparse.Namespace) -> int:
+    effect_code = protocol.EFFECTS_BY_NAME[args.name]
     color_mode = {
         "single": protocol.COLOR_SINGLE,
         "dual": protocol.COLOR_DUAL,
-        "rainbow": protocol.COLOR_RAINBOW,
-    }.get(args.color_mode, protocol.COLOR_DUAL)
+        "rainbow": protocol.COLOR_RAINBOW    }.get(args.color_mode)
+    if color_mode is None:
+        # Tornado rejects Dual (BaseCamp PR #1); everything else defaults to Dual.
+        if effect_code in (protocol.EFFECT_STATIC, protocol.EFFECT_TORNADO):
+            color_mode = protocol.COLOR_SINGLE
+        else:
+            color_mode = protocol.COLOR_DUAL
+    color_mode = protocol.color_mode_value(effect_code, color_mode)
+    direction = protocol.direction_value(effect_code, args.direction)
     try:
         kb = _connect(args.debug)
         kb.set_effect(
@@ -250,13 +263,15 @@ def cmd_effect(args: argparse.Namespace) -> int:
             color1=args.color1,
             color2=args.color2,
             color_mode=color_mode,
-            direction=protocol.DIRECTIONS[args.direction],
+            direction=direction,
         )
     except Everest60Error as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     kb.disconnect()
-    print(f"effect {args.name} ({'dual' if color_mode == protocol.COLOR_DUAL else 'single' if color_mode == protocol.COLOR_SINGLE else 'rainbow'})")
+    mode_name = protocol.COLOR_MODE_NAMES.get(color_mode, str(color_mode))
+    dir_name = protocol.DIRECTION_NAMES.get(direction, str(direction))
+    print(f"effect {args.name} ({mode_name}, direction {dir_name})")
     return 0
 
 
@@ -352,7 +367,10 @@ def cmd_preset(args: argparse.Namespace) -> int:
                         color1=state.color1,
                         color2=state.color2,
                         color_mode=state.color_mode,
-                        direction=protocol.DIRECTIONS.get(state.direction, 0),
+                        direction=protocol.direction_value(
+                            protocol.EFFECTS_BY_NAME.get(state.effect, protocol.EFFECT_STATIC),
+                            state.direction,
+                        ),
                     )
             else:
                 keys, side = list(state.key_colors), list(state.side_colors)
